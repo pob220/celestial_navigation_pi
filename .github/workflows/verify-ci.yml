@@ -1,0 +1,55 @@
+name: Nonpublishing plugin checks
+on:
+  push:
+    branches: [validate/ci-repair-1218-win]
+permissions:
+  contents: read
+env:
+  CIRCLE_PROJECT_USERNAME: rgleason
+  CIRCLE_PROJECT_REPONAME: celestial_navigation_pi
+  CIRCLE_BRANCH: tp-review
+  CIRCLE_SHA1: e7401890efe495259186c7d6e687c4815863dbbb
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CLIMATOLOGY_WX_VERSION: "3.3.4"
+      WX_VER: "33"
+      BUILD_ARCH: x86_64
+      OCPN_ARCH: "64"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e7401890efe495259186c7d6e687c4815863dbbb
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build with pinned SDK, verify ABI and run stock host twice
+        shell: pwsh
+        run: |
+          choco install poedit -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PATH = "C:\Program Files\Poedit\GettextTools\bin;" + $env:PATH
+          python ci/circleci-build-windows64.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python ci/retain-build-artifacts.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash artifacts/windows-x64/*.tar.gz | Format-List
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wx334-x64
+          path: |
+            artifacts/**/*.log
+            artifacts/**/*.json
+            artifacts/**/*.png
+            artifacts/**/*.txt
+            artifacts/**/*.tar.gz
+            artifacts/**/*.xml
+            public-packages/*.tar.gz
+            public-packages/*.xml
+            build/*.tar.gz
+            build/*.xml
