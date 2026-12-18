@@ -1,0 +1,101 @@
+name: Nonpublishing plugin checks
+on:
+  push:
+    branches: [validate/ci-repair-1218-armwin]
+permissions:
+  contents: read
+env:
+  CIRCLE_PROJECT_USERNAME: rgleason
+  CIRCLE_PROJECT_REPONAME: celestial_navigation_pi
+  CIRCLE_BRANCH: tp-review
+  CIRCLE_SHA1: e7401890efe495259186c7d6e687c4815863dbbb
+jobs:
+  debian:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {release: bookworm, arch: arm64, image: arm64v8/debian}
+          - {release: bookworm, arch: armhf, image: arm32v7/debian}
+          - {release: trixie, arch: arm64, image: arm64v8/debian}
+          - {release: trixie, arch: armhf, image: arm32v7/debian}
+          - {release: forky, arch: arm64, image: arm64v8/debian}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 80
+    env:
+      BUILD_ENV: debian
+      CIRCLECI: "true"
+      BUILD_GTK3: "true"
+      WX_VER: "32"
+      BUILD_FLAGS: -j3
+      OCPN_TARGET: ${{ matrix.release }}-${{ matrix.arch }}
+      DOCKER_IMAGE: ${{ matrix.image }}:${{ matrix.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e7401890efe495259186c7d6e687c4815863dbbb
+          persist-credentials: false
+      - name: Run the production Debian build script
+        run: |
+          ln -s "$GITHUB_WORKSPACE" "$HOME/project"
+          chmod +x ci/*.sh
+          bash ci/circleci-build-ubuntu-docker.sh
+          sha256sum build/*.tar.gz
+          tar -xOzf build/*.tar.gz --wildcards '*/lib*_pi.so' > /tmp/plugin.so
+          file /tmp/plugin.so
+          readelf -h /tmp/plugin.so
+          if [ "${{ matrix.arch }}" = arm64 ]; then readelf -h /tmp/plugin.so | grep AArch64
+          else readelf -h /tmp/plugin.so | grep 'hard-float ABI'; fi
+          python3 ci/translations.py build/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.release }}-${{ matrix.arch }}
+          path: |
+            build/*.tar.gz
+            build/*.xml
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CLIMATOLOGY_WX_VERSION: "3.3.4"
+      CIRCLECI: "true"
+      CIRCLE_BUILD_NUM: "1"
+      WX_VER: "33"
+      BUILD_ARCH: x86_64
+      OCPN_ARCH: "64"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e7401890efe495259186c7d6e687c4815863dbbb
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build with pinned SDK, verify ABI and run stock host twice
+        shell: pwsh
+        run: |
+          choco install poedit -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PATH = "C:\Program Files\Poedit\GettextTools\bin;" + $env:PATH
+          Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
+          python ci/circleci-build-windows64.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python ci/retain-build-artifacts.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash artifacts/windows-x64/*.tar.gz | Format-List
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wx334-x64
+          path: |
+            artifacts/**/*.log
+            artifacts/**/*.json
+            artifacts/**/*.png
+            artifacts/**/*.txt
+            artifacts/**/*.tar.gz
+            artifacts/**/*.xml
+            public-packages/*.tar.gz
+            public-packages/*.xml
+            build/*.tar.gz
+            build/*.xml
