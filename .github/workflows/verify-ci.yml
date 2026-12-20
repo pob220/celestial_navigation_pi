@@ -1,0 +1,84 @@
+name: Celestial Navigation 2.9.15 RC1 test packages
+on:
+  push:
+    branches: [validate/celnav-2915-rc1]
+permissions:
+  contents: read
+env:
+  CIRCLE_PROJECT_USERNAME: pob220
+  CIRCLE_PROJECT_REPONAME: celestial_navigation_pi
+  CIRCLE_BRANCH: tp-review
+  CIRCLE_SHA1: 0d6aa33aaf0bf606e2023977f7ee8284f810a3a5
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CLIMATOLOGY_WX_VERSION: "3.3.4"
+      CIRCLECI: "true"
+      CIRCLE_BUILD_NUM: "1"
+      WX_VER: "33"
+      BUILD_ARCH: x86_64
+      OCPN_ARCH: "64"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0d6aa33aaf0bf606e2023977f7ee8284f810a3a5
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build with pinned SDK, verify ABI and run stock host twice
+        shell: pwsh
+        run: |
+          choco install poedit -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PATH = "C:\Program Files\Poedit\GettextTools\bin;" + $env:PATH
+          Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
+          python ci/circleci-build-windows64.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash artifacts/windows-x64/*.tar.gz | Format-List
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wx334-x64
+          path: |
+            artifacts/**/*.log
+            artifacts/**/*.json
+            artifacts/**/*.png
+            artifacts/**/*.txt
+            artifacts/**/*.tar.gz
+            artifacts/**/*.xml
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      OCPN_TARGET: macos
+      WX_VER: "32"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+      MAKEFLAGS: "-j3"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0d6aa33aaf0bf606e2023977f7ee8284f810a3a5
+          persist-credentials: false
+          submodules: recursive
+      - name: Build universal package and verify Apple Silicon
+        run: |
+          chmod +x ci/*.sh cmake/*.sh
+          sed -i '' '/brew update-reset/d; s|^  tar -C /usr -cf /tmp/local.cache.tar  local|  :|' ci/circleci-build-macos-universal.sh
+          bash ci/circleci-build-macos-universal.sh
+          lipo build/*.dylib -verify_arch arm64 x86_64
+          otool -L build/*.dylib
+          shasum -a 256 build/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-universal
+          path: |
+            build/*.tar.gz
+            build/*.xml
+            build/build.log
