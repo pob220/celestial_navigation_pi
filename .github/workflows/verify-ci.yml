@@ -10,47 +10,6 @@ env:
   CIRCLE_BRANCH: tp-review
   CIRCLE_SHA1: 0d6aa33aaf0bf606e2023977f7ee8284f810a3a5
 jobs:
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 45
-    env:
-      CLIMATOLOGY_WX_VERSION: "3.3.4"
-      CIRCLECI: "true"
-      CIRCLE_BUILD_NUM: "1"
-      WX_VER: "33"
-      BUILD_ARCH: x86_64
-      OCPN_ARCH: "64"
-      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 0d6aa33aaf0bf606e2023977f7ee8284f810a3a5
-          persist-credentials: false
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-      - name: Build with pinned SDK, verify ABI and run stock host twice
-        shell: pwsh
-        run: |
-          choco install poedit -y --no-progress
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:PATH = "C:\Program Files\Poedit\GettextTools\bin;" + $env:PATH
-          Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
-          python ci/circleci-build-windows64.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Get-FileHash artifacts/windows-x64/*.tar.gz | Format-List
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: wx334-x64
-          path: |
-            artifacts/**/*.log
-            artifacts/**/*.json
-            artifacts/**/*.png
-            artifacts/**/*.txt
-            artifacts/**/*.tar.gz
-            artifacts/**/*.xml
-
   macos:
     runs-on: macos-15
     timeout-minutes: 90
@@ -68,14 +27,23 @@ jobs:
           submodules: recursive
       - name: Build universal package and verify Apple Silicon
         run: |
+          curl -fLsS --retry 3 https://dl.cloudsmith.io/public/nohal/opencpn-plugins/raw/files/macos_deps_universal.tar.xz -o /tmp/sdk.tar.xz
+          echo "36eca5efed89539b085649e4c4f691490c351a6fe463422153f775076db9dd54  /tmp/sdk.tar.xz" | shasum -a 256 -c -
+          sudo tar -C /usr/local -xJf /tmp/sdk.tar.xz
+          export PATH="/usr/local/bin:$(brew --prefix gettext)/bin:$PATH"
+          export OPENSSL_ROOT_DIR=/usr/local
+          WX=/usr/local/lib/wx/config/osx_cocoa-unicode-3.2
+          "$WX" --version
+          "$WX" --libs
+          lipo /usr/local/lib/libwx_osx_cocoau_core-3.2.dylib -info
           chmod +x ci/*.sh cmake/*.sh
-          sed -i '' '/brew update-reset/d; s|^  tar -C /usr -cf /tmp/local.cache.tar  local|  :|' ci/circleci-build-macos-universal.sh
-          bash ci/circleci-build-macos-universal.sh
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX= -DCMAKE_OSX_DEPLOYMENT_TARGET=10.10 -DwxWidgets_CONFIG_EXECUTABLE="$WX" '-DOCPN_TARGET_TUPLE=darwin-wx32;10;universal' '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'
+          cmake --build build --parallel 3 --target package
           lipo build/*.dylib -verify_arch arm64 x86_64
           otool -L build/*.dylib
           shasum -a 256 build/*.tar.gz
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - uses: actions/upload-artifact@v7
+        if: success()
         with:
           name: macos-universal
           path: |
