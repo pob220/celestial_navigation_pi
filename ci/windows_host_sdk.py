@@ -87,7 +87,7 @@ def imported_symbols(text):
 def validate_wx_dependencies(dependencies, version):
     if not dependencies:
         raise RuntimeError('No wxWidgets imports were found')
-    family = {'3.2.9': '32', '3.3.4': '334'}[version]
+    family = {'3.2.9': '32', '3.3.4': '334', '3.4.0': '34'}[version]
     pattern = 'wx(?:base|msw)' + family + 'u(?:_[a-z0-9]+)?_vc14x_x64\\.dll'
     for name in dependencies:
         if not re.fullmatch(pattern, name):

@@ -33,6 +33,7 @@ parameters:
 #   build-android-arm64
 #   build-macos-universal
 #   build-msvc-wx32-2022, build-msvc-wx33-win64
+#   build-msvc-wx34-win64 (importable preview only, never staged)
 #   build-flatpak-x86_64-<sdk>, build-flatpak-aarch64-<sdk>   sdk: 22.08 24.08 25.08 26.08
 #   build-debian-x86_64-<release>, build-debian-arm64-<release>
 #                                              release: bookworm trixie forky
@@ -82,6 +83,8 @@ workflows:
           - build-msvc-wx32-2022:
               <<: *std-filters
           - build-msvc-wx33-win64:
+              <<: *std-filters
+          - build-msvc-wx34-win64:
               <<: *std-filters
           - build-flatpak-x86_64:
               name: build-flatpak-x86_64-<< matrix.sdk >>
@@ -140,6 +143,8 @@ workflows:
           - build-msvc-wx32-2022:
               <<: *release-filters
           - build-msvc-wx33-win64:
+              <<: *release-filters
+          - build-msvc-wx34-win64:
               <<: *release-filters
           - build-flatpak-x86_64:
               name: build-flatpak-x86_64-<< matrix.sdk >>
@@ -217,6 +222,8 @@ workflows:
               <<: *tag-filters
           - build-msvc-wx33-win64:
               <<: *tag-filters
+          - build-msvc-wx34-win64:
+              <<: *tag-filters
           - build-flatpak-x86_64:
               name: build-flatpak-x86_64-<< matrix.sdk >>
               matrix: {parameters: {sdk: ["22.08", "24.08", "25.08", "26.08"]}}
@@ -262,6 +269,7 @@ workflows:
           - build-macos-universal
           - build-msvc-wx32-2022
           - build-msvc-wx33-win64
+          - build-msvc-wx34-win64
           - build-flatpak-x86_64:
               name: build-flatpak-x86_64-<< matrix.sdk >>
               matrix: {parameters: {sdk: ["22.08", "24.08", "25.08", "26.08"]}}
@@ -707,10 +715,10 @@ jobs:
             command: ./ci/check-msvc-mutex-imports.ps1 -BuildDirectory build
         - deploy-code
     build-msvc-wx33-win64:
-        executor:
+        executor: &win64-executor
             name: win/server-2022
             shell: bash.exe
-        environment:
+        environment: &win64-env
             OCPN_TARGET: MSVC
             BUILD_ARCH: x86_64
             OCPN_ARCH: "64"
@@ -721,7 +729,7 @@ jobs:
         steps:
         - skip-unless-selected
         - checkout
-        - run:
+        - run: &win64-build
             name: Build against the pinned x64 SDK and exercise the installed host
             shell: cmd.exe
             no_output_timeout: 30m
@@ -730,6 +738,19 @@ jobs:
             path: artifacts/windows-x64
             destination: qualification
         - deploy-code
+    # Both hosts report msvc-64. Only wx33 can occupy that catalogue entry.
+    build-msvc-wx34-win64:
+        executor: *win64-executor
+        environment:
+            <<: *win64-env
+            WX_VER: 34
+        steps:
+        - skip-unless-selected
+        - checkout
+        - run: *win64-build
+        - store_artifacts:
+            path: artifacts/windows-x64-wx340
+            destination: qualification
     # Flatpak, one job per architecture; the workflows run it per SDK (matrix).
     # 26.08 is the runtime for OpenCPN 5.16.
     build-flatpak-x86_64:

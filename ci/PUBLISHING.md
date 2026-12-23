@@ -6,6 +6,22 @@ release and is described in [`RELEASE-PIPELINE.md`](RELEASE-PIPELINE.md).
 The build jobs don't upload on their own. Every platform builds first; then one job
 checks the whole set together, and only then is anything uploaded, all or nothing.
 
+## Windows x64 preview
+
+Starting with 2.9.18, each build workflow also runs `build-msvc-wx34-win64`.
+To run just this job, set the pipeline parameter `only` to `wx34`.
+For the OpenCPN 5.15.0+287 (c6e5e11) x64 preview using wxWidgets 3.4.0,
+download the file ending in `-MSVC-x64-wx340.tar.gz` under the job's
+`qualification` artifacts. In OpenCPN's plugin manager, import that file
+without unpacking it. Check the wxWidgets version in the OpenCPN startup
+log before choosing a package. Both Windows x64 hosts report `msvc-64`,
+version `10`, architecture `x86_64`, so the catalogue cannot distinguish
+them. Only the wxWidgets 3.3.4 job stages that target for publication.
+
+Each x64 job checks the DLL imports against its own pinned host, imports
+the package, starts and closes OpenCPN, then repeats after reinstallation.
+The job stores the checksums and host test results with the package.
+
 ## The flow
 
 ```

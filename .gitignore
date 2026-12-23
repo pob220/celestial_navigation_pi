@@ -23,4 +23,5 @@ eclipse/data/moon_pa_de440_200625.bpc
 eclipse/data/lola64-pa.bin
 
 .windows64/
+.windows64-wx340/
 build-compact*/

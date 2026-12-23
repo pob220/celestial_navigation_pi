@@ -21,8 +21,20 @@ from windows64_pe import verify
 from plugin_version import source_repository
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = ROOT / '.windows64'
-ARTIFACTS = ROOT / 'artifacts/windows-x64'
+SDK_VARIANTS = {
+    '33': ('windows64-sdk.json', '3.3.4', ''),
+    '34': ('windows64-wx340-sdk.json', '3.4.0', '-wx340'),
+}
+
+
+def select_sdk(wx_ver):
+    if wx_ver not in SDK_VARIANTS:
+        raise ValueError('Unsupported Windows x64 WX_VER: ' + wx_ver)
+    filename, expected, suffix = SDK_VARIANTS[wx_ver]
+    pin = json.loads((ROOT / 'ci' / filename).read_text())
+    if pin['wx_version'] != expected:
+        raise RuntimeError('Unexpected wxWidgets version in ' + filename)
+    return pin, suffix
 
 
 def run(*args, cwd=ROOT):
@@ -51,22 +63,23 @@ def download(url, path, expected):
         raise RuntimeError(f'Archive checksum mismatch: {path.name}')
 
 
-def prepare_sdk():
-    pin = json.loads((ROOT / 'ci/windows64-sdk.json').read_text())
-    installer = WORK / 'cache/host.exe'
+def prepare_sdk(pin, sdk_root):
+    installer = sdk_root / 'cache/host.exe'
     download(pin['host_url'], installer, pin['host_sha256'])
-    host = WORK / 'host'
+    host = sdk_root / 'host'
     run('7z', 'x', '-y', '-o' + str(host), installer)
     host_sdk.pe_sections(host / 'opencpn.exe')
-    sdk = WORK / 'sdk'
+    host_sdk.validate_wx_dependencies(
+        [path.name.lower() for path in host.glob('wx*.dll')], pin['wx_version'])
+    sdk = sdk_root / 'sdk'
     (sdk / 'lib').mkdir(parents=True)
-    for image, library in [('opencpn.exe', 'opencpn.lib'), ('z.dll', 'z.lib')]:
+    for image, library in [('opencpn.exe', 'opencpn.lib'), (pin.get('zlib_dll', 'z.dll'), 'z.lib')]:
         host_sdk.import_library(host / image, sdk / 'lib' / library)
     (sdk / 'manifest.json').write_text(json.dumps(pin, indent=2))
     version = pin['wx_version']
-    wx = WORK / ('cache/wxWidgets-' + version)
+    wx = sdk_root / ('cache/wxWidgets-' + version)
     for filename, expected in pin['wx_archives'].items():
-        archive = WORK / 'cache' / filename
+        archive = sdk_root / 'cache' / filename
         download('https://github.com/wxWidgets/wxWidgets/releases/download/v' +
                  version + '/' + filename, archive, expected)
         run('7z', 'x', '-y', '-o' + str(wx), archive)
@@ -77,8 +90,6 @@ def prepare_sdk():
         if matching.is_file() and digest(library) != digest(matching):
             raise RuntimeError('Host/toolkit runtime mismatch: ' + library.name)
     os.environ['PATH'] = str(host) + os.pathsep + str(wxlib) + os.pathsep + os.environ['PATH']
-    os.environ['WX_VER'] = '33'
-    os.environ['OCPN_TARGET'] = 'MSVC-x64'
     return sdk, wx, wxlib
 
 
@@ -110,16 +121,22 @@ def verify_metadata(xml, plugin_version, api_version):
 def main():
     if sys.platform != 'win32':
         raise SystemExit('Use a native Windows x64 MSVC environment')
-    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    wx_ver = os.environ.get('WX_VER', '33')
+    pin, suffix = select_sdk(wx_ver)
+    sdk_root = ROOT / ('.windows64' + suffix)
+    artifacts = ROOT / 'artifacts' / ('windows-x64' + suffix)
+    os.environ['WX_VER'] = wx_ver
+    os.environ['OCPN_TARGET'] = 'MSVC-x64' + suffix
+    artifacts.mkdir(parents=True, exist_ok=True)
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
-    sdk, wx, wxlib = prepare_sdk()
+    sdk, wx, wxlib = prepare_sdk(pin, sdk_root)
     # Independently inspect all COFF members, rather than trust the filename.
     for lib in (sdk / 'lib/opencpn.lib', sdk / 'lib/z.lib'):
         headers = subprocess.check_output(['dumpbin', '/nologo', '/headers', str(lib)], text=True)
         machines = re.findall(r'(?im)^\s*(?:Machine\s*:\s*)?([0-9A-F]+)\s+\((?:x64|x86|ARM64)\)', headers)
         if not machines or any(int(machine, 16) != 0x8664 for machine in machines):
             raise RuntimeError('Not an exclusively AMD64 import library: ' + str(lib))
-        (ARTIFACTS / (lib.stem + '-headers.txt')).write_text(headers)
+        (artifacts / (lib.stem + '-headers.txt')).write_text(headers)
     run('git', 'submodule', 'update', '--init', 'opencpn-libs')
     work = ROOT / 'build'
     if work.exists():
@@ -142,7 +159,7 @@ def main():
     if 'opencpn.exe' not in imports.lower() or not all(re.search(r'\b' + name + r'\b', exports) for name in ('create_pi', 'destroy_pi')):
         raise RuntimeError('Missing native host imports or plugin entry points')
     dependencies = host_sdk.imported_symbols(imports)
-    host = WORK / 'host'
+    host = sdk_root / 'host'
     for image, names in dependencies.items():
         if image == 'opencpn.exe' or image.startswith('wx'):
             missing = set(names) - host_sdk.exports(host / image).keys()
@@ -150,9 +167,9 @@ def main():
                 raise RuntimeError('Unresolved imports from ' + image + ': ' + str(sorted(missing)))
     host_sdk.validate_wx_dependencies(
         {name: symbols for name, symbols in dependencies.items() if name.startswith('wx')},
-        json.loads((ROOT / 'ci/windows64-sdk.json').read_text())['wx_version'])
-    (ARTIFACTS / 'plugin-imports.txt').write_text(imports)
-    (ARTIFACTS / 'plugin-exports.txt').write_text(exports)
+        pin['wx_version'])
+    (artifacts / 'plugin-imports.txt').write_text(imports)
+    (artifacts / 'plugin-exports.txt').write_text(exports)
     run('cpack', '-G', 'TGZ', '-C', 'Release', '--config', 'CPackConfig.cmake', cwd=work)
     archives = list(work.glob('celestial_navigation_pi-*.tar.gz'))
     metadata = list(work.glob('celestial_navigation_pi-*.xml'))
@@ -162,10 +179,20 @@ def main():
     plugin_version, api_version = project_versions()
     values = verify_metadata(xml, plugin_version, api_version)
     xml.find('source').text = source_repository() + '/tree/' + revision
-    xml.find('tarball-url').text = source_repository() + '/releases/download/v' + plugin_version + '-alpha1/' + archives[0].name
+    if not archives[0].name.endswith('MSVC-x64' + suffix + '.tar.gz'):
+        raise RuntimeError('Unexpected Windows x64 package name: ' + archives[0].name)
+    # The preview is distributed directly from CI. Keep the staging XML untouched.
+    if os.environ.get('CIRCLE_WORKFLOW_JOB_ID'):
+        base = ('https://output.circle-artifacts.com/output/job/' +
+                os.environ['CIRCLE_WORKFLOW_JOB_ID'] + '/artifacts/0/qualification/')
+        xml.find('tarball-url').text = base + archives[0].name
+    elif os.environ.get('GITHUB_RUN_ID'):
+        xml.find('tarball-url').text = source_repository() + '/actions/runs/' + os.environ['GITHUB_RUN_ID']
+    else:
+        xml.find('tarball-url').text = source_repository() + '/releases/download/v' + plugin_version + '-alpha1/' + archives[0].name
     raw_xml = ET.tostring(xml, encoding='utf-8', xml_declaration=True)
     # Keep the original TP template XML in build/ for staged URLs.
-    (ARTIFACTS / metadata[0].name).write_bytes(raw_xml)
+    (artifacts / metadata[0].name).write_bytes(raw_xml)
     with tempfile.TemporaryDirectory() as temporary:
         extracted = Path(temporary)
         with tarfile.open(archives[0]) as archive:
@@ -185,21 +212,21 @@ def main():
             packaged = list(extracted.rglob(asset))
             if len(packaged) != 1 or digest(packaged[0]) != digest(originals[0]):
                 raise RuntimeError('Packaged asset differs from source: ' + asset)
-        output = ARTIFACTS / archives[0].name
+        output = artifacts / archives[0].name
         with tarfile.open(output, 'w:gz') as archive:
             for path in sorted(extracted.rglob('*')):
                 archive.add(path, arcname=path.relative_to(extracted), recursive=False)
-    shutil.copy2(work / 'CMakeCache.txt', ARTIFACTS / 'CMakeCache.txt')
-    shutil.copy2(ROOT / 'docs/v2/output/Celestial_Navigation_Manual_v2.docx', ARTIFACTS / 'Celestial_Navigation_Manual_v2.docx')
+    shutil.copy2(work / 'CMakeCache.txt', artifacts / 'CMakeCache.txt')
+    shutil.copy2(ROOT / 'docs/v2/output/Celestial_Navigation_Manual_v2.docx', artifacts / 'Celestial_Navigation_Manual_v2.docx')
     for pdb in (work / 'Release').glob('celestial_navigation_pi.pdb'):
-        shutil.copy2(pdb, ARTIFACTS / pdb.name)
-    run(sys.executable, ROOT / 'ci/test-windows-x64-host.py', WORK / 'host',
-        'celestial_navigation_pi', output, ARTIFACTS / 'installed-host')
+        shutil.copy2(pdb, artifacts / pdb.name)
+    run(sys.executable, ROOT / 'ci/test-windows-x64-host.py', sdk_root / 'host',
+        'celestial_navigation_pi', output, artifacts / 'installed-host')
     provenance = {'source_revision': revision, 'sdk': json.loads((sdk / 'manifest.json').read_text()),
         'architecture': architecture, 'metadata': values,
-        'sha256': {p.name: digest(p) for p in (output, ARTIFACTS / metadata[0].name)},
+        'sha256': {p.name: digest(p) for p in (output, artifacts / metadata[0].name)},
         'qualification': 'Native build, package verification, installed host startup, normal shutdown and reinstall'}
-    (ARTIFACTS / 'windows-x64-provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
+    (artifacts / 'windows-x64-provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
     print('Verified Windows x64 package:', output.name, flush=True)
 
 

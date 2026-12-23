@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from circleci_jobs import build_jobs, load, workflow_jobs  # noqa: E402
 
 CONTEXT = "opencpn-plugins-pr"
+PREVIEW = "build-msvc-wx34-win64"
 MASTER_ONLY = {"branches": {"only": "master"}}
 RELEASE_TAIL = ("publication-contracts", "publication-preflight", "stage-publication",
                 "catalogue-precheck", "hold-for-publication-approval", "publish-reviewed",
@@ -33,9 +34,21 @@ def check(path):
         assert options.get("filters") == MASTER_ONLY, f"{name} must run on master only"
     builds = build_jobs("release", config)
     assert builds, "the release workflow has no build jobs (jobs with a deploy-code step)"
-    # Every release job is a build job or one of the release steps.
-    assert set(jobs) == builds | set(RELEASE_TAIL), (
-        f"unexpected release jobs: {sorted(set(jobs) - builds - set(RELEASE_TAIL))}")
+    # Both Windows x64 hosts have the same catalogue target. Qualify the
+    # preview alongside wx33, with no staging step or publication dependency.
+    preview = config["jobs"][PREVIEW]
+    assert str(preview["environment"]["WX_VER"]) == "34"
+    assert str(config["jobs"]["build-msvc-wx33-win64"]["environment"]["WX_VER"]) == "33"
+    assert "build-msvc-wx33-win64" in builds and PREVIEW not in builds
+    assert [next(iter(step)) if isinstance(step, dict) else step for step in preview["steps"]] == [
+        "skip-unless-selected", "checkout", "run", "store_artifacts"]
+    for workflow in ("release", "build_all", "tagged", "selected"):
+        entries = workflow_jobs(config["workflows"][workflow])
+        assert entries[PREVIEW] == dict(entries["build-msvc-wx33-win64"], job=PREVIEW)
+        assert all(PREVIEW not in job.get("requires", []) for job in entries.values())
+    all_builds = builds | {PREVIEW}
+    assert set(jobs) == all_builds | set(RELEASE_TAIL), (
+        f"unexpected release jobs: {sorted(set(jobs) - all_builds - set(RELEASE_TAIL))}")
     # Staging waits for every build, the contracts and the preflight.
     assert set(jobs["stage-publication"]["requires"]) == builds | {
         "publication-contracts", "publication-preflight"}
@@ -73,7 +86,7 @@ def check(path):
             f"{workflow_name}/publication-stage does not wait for every build")
     # The test workflow ("only" parameter) builds only: no staging, upload or release.
     selected = workflow_jobs(config["workflows"]["selected"])
-    assert set(selected) == builds, f"selected builds differ: {sorted(set(selected) ^ builds)}"
+    assert set(selected) == all_builds, f"selected builds differ: {sorted(set(selected) ^ all_builds)}"
     # Every build can be skipped by the "only" parameter, as its first step.
     for job in {options["job"] for name, options in jobs.items() if name in builds}:
         assert config["jobs"][job]["steps"][0] == "skip-unless-selected", f"{job} must start with skip-unless-selected"
@@ -81,7 +94,7 @@ def check(path):
     assert not any("persist_to_workspace" in step for step in config["jobs"]["catalogue-precheck"]["steps"]
                    if isinstance(step, dict))
     print(f"Release graph, approval and catalogue PR gates verified; "
-          f"{len(builds)} build jobs, the same in every workflow")
+          f"{len(builds)} catalogue builds and one Windows preview in every workflow")
 
 
 if __name__ == "__main__":

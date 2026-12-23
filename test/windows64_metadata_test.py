@@ -22,6 +22,31 @@ SOURCE_CMAKE = '\n'.join([
 
 
 class WindowsMetadataTest(unittest.TestCase):
+    def test_sdk_and_package_selection(self):
+        current, normal_suffix = build.select_sdk('33')
+        preview, preview_suffix = build.select_sdk('34')
+        self.assertEqual((current['wx_version'], current.get('zlib_dll', 'z.dll'),
+                          normal_suffix), ('3.3.4', 'z.dll', ''))
+        self.assertEqual((preview['wx_version'], preview['zlib_dll'], preview_suffix),
+                         ('3.4.0', 'libz.dll', '-wx340'))
+        self.assertIn(preview['core_revision'][:7], preview['host_url'])
+        self.assertNotEqual(preview['host_sha256'], current['host_sha256'])
+        with self.assertRaisesRegex(ValueError, 'Unsupported Windows'):
+            build.select_sdk('35')
+
+    def test_wx_families_must_match_the_host(self):
+        validate = build.host_sdk.validate_wx_dependencies
+        for version, family in [('3.3.4', '334'), ('3.4.0', '34')]:
+            with self.subTest(version=version):
+                expected = [f'wxbase{family}u_vc14x_x64.dll',
+                            f'wxmsw{family}u_core_vc14x_x64.dll']
+                validate(expected, version)
+                other = '34' if family == '334' else '334'
+                for invalid in [[], expected + [f'wxbase{other}u_vc14x_x64.dll'],
+                                [f'wxbase{family}u_vc14x.dll']]:
+                    with self.assertRaises(RuntimeError):
+                        validate(invalid, version)
+
     def test_release_bump_uses_new_source_and_rejects_old_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:
             cmake = Path(temporary) / 'CMakeLists.txt'
