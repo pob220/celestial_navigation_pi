@@ -300,7 +300,6 @@ workflows:
                     abi: [arm64, armhf]
 
 orbs:
-    cloudsmith: cloudsmith/cloudsmith@3.0.0
     win: circleci/windows@5.1.0
     jq: circleci/jq@3.0.2
 
